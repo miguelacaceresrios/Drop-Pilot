@@ -1,5 +1,4 @@
 export const APP_NAME = "DropPilot";
-export const TARGET_ACCOUNT = "3lgatocomunista";
 // Directorio público de la categoría: de aquí se eligen canales en directo con Drops.
 export const CATEGORY_URL = "https://www.twitch.tv/directory/category/brawlhalla";
 // Canal de respaldo si no se puede leer el directorio.

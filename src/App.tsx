@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { Loader2, Minimize2, Play, Square, Tv } from "lucide-react";
 import type { DropsInventory, MonitorState, MonitorStatus } from "./shared/types";
-import { TARGET_ACCOUNT } from "./shared/config";
 import { DropsPanel } from "./components/DropsPanel";
 
 const initialStatus: MonitorStatus = {
@@ -138,7 +137,6 @@ export default function App() {
         </button>
       </section>
 
-      <footer>{TARGET_ACCOUNT}</footer>
     </main>
   );
 }
