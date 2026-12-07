@@ -15,3 +15,8 @@ export const AUTO_SWITCH_CHANNEL = true;
 export const AUTO_RESUME = true;
 // Lanza el navegador de Twitch minimizado (sigue reproduciendo en segundo plano).
 export const MINIMIZE_BROWSER = true;
+// Juego cuyas campañas de Drops se muestran (slug de Twitch e ID de la carátula).
+export const GAME_SLUG = "brawlhalla";
+export const GAME_ID = "460316";
+// Cada cuánto se relee el inventario de Drops.
+export const DROPS_REFRESH_MS = 10 * 60_000;

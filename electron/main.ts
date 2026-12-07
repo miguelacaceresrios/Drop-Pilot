@@ -4,12 +4,16 @@ import path from "node:path";
 import { DETECT_EXPRESSION, RESUME_EXPRESSION, toPlaybackState, type PlaybackState } from "./monitor/twitch-monitor";
 import {
   closeBrowser, evaluateInTwitch, findBrowser, findTwitchPage, isRunning, launchBrowser, navigateTwitch,
-  openOrFocus, setBrowserWindowState
+  openOrFocus, openVisibleTab, readInBackground, setBrowserWindowState
 } from "./browser";
+import {
+  INVENTORY_EXPRESSION, INVENTORY_READY_EXPRESSION, requiredMinutes, type RawInventory
+} from "./drops/inventory";
+import type { DropsInventory } from "../src/shared/types";
 import { findLiveDropsChannel } from "./channel-finder";
 import {
-  AUTO_RESUME, AUTO_START, AUTO_SWITCH_CHANNEL, CATEGORY_URL, DEFAULT_CHANNEL_URL, MINIMIZE_BROWSER,
-  MONITOR_INTERVAL_MS, PREFERRED_TAG
+  AUTO_RESUME, AUTO_START, AUTO_SWITCH_CHANNEL, CATEGORY_URL, DEFAULT_CHANNEL_URL, DROPS_REFRESH_MS, GAME_ID,
+  GAME_SLUG, MINIMIZE_BROWSER, MONITOR_INTERVAL_MS, PREFERRED_TAG
 } from "../src/shared/config";
 
 interface StatusPayload {
@@ -19,6 +23,7 @@ interface StatusPayload {
   monitoring: boolean;
   channel: string | null;
   watchMs: number;
+  searching: boolean;
 }
 
 let mainWindow: BrowserWindow | null = null;
@@ -29,17 +34,19 @@ let browserStarted = false;
 let quitting = false;
 let trayHintShown = false;
 
-// Tiempo real viendo un directo durante esta sesión ("tiempo de vuelo").
+// Tiempo real viendo un directo durante esta sesión.
 let watchMs = 0;
 let lastCheckAt = 0;
 let currentChannel: string | null = null;
+let searching = false;
 let lastStatus: StatusPayload = {
   state: "unknown",
   message: "Iniciando…",
   checkedAt: "",
   monitoring: false,
   channel: null,
-  watchMs: 0
+  watchMs: 0,
+  searching: false
 };
 
 // Comprobaciones seguidas en un estado "malo" antes de actuar (evita reaccionar a cortes breves).
@@ -89,7 +96,8 @@ function publishStatus(state: PlaybackState, message: string) {
     checkedAt: new Date().toISOString(),
     monitoring: monitorTimer !== null,
     channel: currentChannel,
-    watchMs
+    watchMs,
+    searching
   };
   mainWindow?.webContents.send("monitor:update", lastStatus);
   updateTray();
@@ -104,14 +112,14 @@ function channelFromUrl(url: string | undefined): string | null {
 /* ---------- Bandeja del sistema ---------- */
 
 const trayLabels: Partial<Record<PlaybackState, string>> = {
-  playing: "ARMED · viendo directo",
-  paused: "HOLD · pausado",
-  buffering: "SYNC · cargando",
-  offline: "NO SIGNAL · buscando canal",
-  ended: "NO SIGNAL · buscando canal",
-  "no-video": "NO SIGNAL · buscando canal",
-  "logged-out": "FAILSAFE · inicia sesión",
-  error: "FAILSAFE · error"
+  playing: "Viendo directo",
+  paused: "Pausado",
+  buffering: "Cargando",
+  offline: "Buscando canal",
+  ended: "Buscando canal",
+  "no-video": "Buscando canal",
+  "logged-out": "Sin sesión en Twitch",
+  error: "Error del reproductor"
 };
 
 function showWindow() {
@@ -123,7 +131,7 @@ function showWindow() {
 
 function updateTray() {
   if (!tray) return;
-  const label = monitorTimer ? trayLabels[lastStatus.state] ?? "STANDBY" : "DISARMED";
+  const label = monitorTimer ? trayLabels[lastStatus.state] ?? "En espera" : "Detenido";
   tray.setToolTip(`DropPilot · ${label}${currentChannel ? ` · ${currentChannel}` : ""}`);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: `DropPilot · ${label}`, enabled: false },
@@ -134,8 +142,8 @@ function updateTray() {
     { label: "Minimizar Twitch", click: () => void setBrowserWindowState("minimized").catch(() => undefined) },
     { type: "separator" },
     monitorTimer
-      ? { label: "Desarmar (detener monitor)", click: () => stopMonitor() }
-      : { label: "Armar (iniciar monitor)", click: () => startMonitor() },
+      ? { label: "Detener supervisión", click: () => stopMonitor() }
+      : { label: "Iniciar supervisión", click: () => startMonitor() },
     { label: "Inventario de Drops", click: () => void shell.openExternal("https://www.twitch.tv/drops/inventory") },
     { type: "separator" },
     { label: "Salir", click: () => { quitting = true; app.quit(); } }
@@ -156,8 +164,82 @@ function createTray() {
 async function chooseChannelUrl(exclude: string[]): Promise<string | null> {
   const browser = findBrowser();
   if (!browser) return null;
-  const channel = await findLiveDropsChannel(browser.kind, CATEGORY_URL, exclude, PREFERRED_TAG);
-  return channel ? `https://www.twitch.tv/${channel.login}` : null;
+  searching = true;
+  publishStatus(lastState, "Buscando un directo de Brawlhalla con Drops…");
+  try {
+    // Canales participantes de las campañas en curso (según el inventario).
+    const participants = (lastDrops?.campaigns ?? []).flatMap(c => c.channels);
+    const channel = await findLiveDropsChannel(browser.kind, CATEGORY_URL, exclude, PREFERRED_TAG, participants);
+    return channel ? `https://www.twitch.tv/${channel.login}` : null;
+  } finally {
+    searching = false;
+  }
+}
+
+/* ---------- Inventario de Drops ---------- */
+
+let lastDrops: DropsInventory | null = null;
+let dropsLoading = false;
+
+function publishDrops(drops: DropsInventory) {
+  lastDrops = drops;
+  mainWindow?.webContents.send("drops:update", drops);
+}
+
+function toInventory(raw: RawInventory): DropsInventory {
+  const campaigns = raw.campaigns
+    .filter(c => c.gameSlug === GAME_SLUG || c.gameId === GAME_ID)
+    .map(c => ({
+      id: c.id,
+      name: c.name,
+      endsAt: c.endsAt,
+      channels: c.channels,
+      needsConnect: c.needsConnect,
+      rewards: c.rewards.map(r => {
+        const required = requiredMinutes(r.requirement);
+        return {
+          name: r.name,
+          percent: r.percent,
+          requiredMinutes: required,
+          remainingMinutes: required === null ? null : Math.max(0, Math.ceil(required * (1 - r.percent / 100))),
+          claimable: r.claimable || r.percent >= 100,
+          image: r.image
+        };
+      })
+    }));
+  return { campaigns, claimed: raw.claimed, updatedAt: new Date().toISOString() };
+}
+
+async function refreshDrops(force = false) {
+  // Evita lecturas automáticas seguidas; el botón de la interfaz fuerza la lectura.
+  const fresh = lastDrops && !lastDrops.error && Date.now() - new Date(lastDrops.updatedAt).getTime() < 60_000;
+  if (dropsLoading || (!force && fresh) || !(await isRunning())) return;
+  dropsLoading = true;
+  if (lastDrops) publishDrops({ ...lastDrops, loading: true });
+  try {
+    const raw = (await readInBackground(
+      "https://www.twitch.tv/drops/inventory",
+      INVENTORY_READY_EXPRESSION,
+      INVENTORY_EXPRESSION
+    )) as RawInventory;
+    if (!raw?.loggedIn) {
+      publishDrops({ campaigns: [], claimed: [], updatedAt: new Date().toISOString(), error: "Inicia sesión en Twitch para ver tus Drops." });
+      return;
+    }
+    const inventory = toInventory(raw);
+    const ready = inventory.campaigns.flatMap(c => c.rewards).filter(r => r.claimable);
+    const before = new Set((lastDrops?.campaigns ?? []).flatMap(c => c.rewards).filter(r => r.claimable).map(r => r.name));
+    const fresh = ready.filter(r => !before.has(r.name));
+    if (fresh.length) notify(`¡Drop listo para reclamar: ${fresh.map(r => r.name).join(", ")}!`);
+    logEvent(`drops: ${inventory.campaigns.length} campañas, ${ready.length} por reclamar, ${inventory.claimed.length} reclamados`);
+    publishDrops(inventory);
+  } catch (error) {
+    const message = error instanceof Error ? error.message.split("\n")[0] : String(error);
+    logEvent(`lectura de drops fallida: ${message}`);
+    publishDrops({ ...(lastDrops ?? { campaigns: [], claimed: [] }), updatedAt: new Date().toISOString(), loading: false, error: "No se pudo leer el inventario. Reintento más tarde." });
+  } finally {
+    dropsLoading = false;
+  }
 }
 
 async function switchChannel(reason: string) {
@@ -301,8 +383,8 @@ function stopMonitor() {
 
 async function autoStart() {
   try {
-    publishStatus("unknown", "Buscando un directo de Brawlhalla con Drops…");
     let url: string | null = null;
+    if (await isRunning()) await refreshDrops();
     if (AUTO_SWITCH_CHANNEL) {
       url = await chooseChannelUrl([]).catch(error => {
         logEvent(`búsqueda de canal fallida: ${error instanceof Error ? error.message.split("\n")[0] : error}`);
@@ -332,15 +414,15 @@ async function autoStart() {
 async function createWindow() {
   mainWindow = new BrowserWindow({
     width: 420,
-    height: 660,
+    height: 700,
     minWidth: 380,
     minHeight: 560,
     show: false,
-    backgroundColor: "#1b1b1b",
+    backgroundColor: "#121214",
     title: "DropPilot",
     icon: assetPath("icon.png"),
     titleBarStyle: "hidden",
-    titleBarOverlay: { color: "#1b1b1b", symbolColor: "#41ead4", height: 34 },
+    titleBarOverlay: { color: "#121214", symbolColor: "#8d8d96", height: 36 },
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -389,9 +471,17 @@ if (!app.requestSingleInstanceLock()) {
     ipcMain.handle("monitor:stop", stopMonitor);
     ipcMain.handle("monitor:status", () => lastStatus);
     ipcMain.handle("window:hide", () => mainWindow?.hide());
+    ipcMain.handle("drops:get", () => lastDrops);
+    ipcMain.handle("drops:refresh", () => refreshDrops(true));
+    ipcMain.handle("drops:open-inventory", async () => {
+      if (!(await isRunning())) await openTwitch();
+      await openVisibleTab("https://www.twitch.tv/drops/inventory");
+    });
     createTray();
     await createWindow();
-    if (AUTO_START) void autoStart();
+    // Primera lectura del inventario y luego periódica.
+    if (AUTO_START) void autoStart().then(() => refreshDrops());
+    setInterval(() => void refreshDrops(), DROPS_REFRESH_MS);
   });
 }
 

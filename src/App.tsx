@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
-import { EyeOff, ExternalLink, Gift, MonitorPlay, Power } from "lucide-react";
-import type { MonitorState, MonitorStatus } from "./shared/types";
+import { useEffect, useState } from "react";
+import { Loader2, Minimize2, Play, Square, Tv } from "lucide-react";
+import type { DropsInventory, MonitorState, MonitorStatus } from "./shared/types";
 import { TARGET_ACCOUNT } from "./shared/config";
-import { Intro } from "./components/Intro";
-import { DroneGlyph } from "./components/DroneGlyph";
+import { DropsPanel } from "./components/DropsPanel";
 
 const initialStatus: MonitorStatus = {
   state: "unknown",
@@ -11,52 +10,53 @@ const initialStatus: MonitorStatus = {
   checkedAt: "",
   monitoring: false,
   channel: null,
-  watchMs: 0
+  watchMs: 0,
+  searching: false
 };
 
-type Tone = "armed" | "warn" | "fail" | "idle";
+type Tone = "ok" | "warn" | "error" | "idle";
 
-/** Traduce el estado del reproductor a un aviso de OSD. */
-function osdFor(state: MonitorState, monitoring: boolean): { word: string; tone: Tone } {
-  if (!monitoring) return { word: "DISARMED", tone: "idle" };
-  switch (state) {
-    case "playing": return { word: "ARMED", tone: "armed" };
-    case "paused": return { word: "HOLD", tone: "warn" };
-    case "buffering": return { word: "SYNC", tone: "warn" };
+function statusFor(status: MonitorStatus): { title: string; tone: Tone } {
+  if (status.searching) return { title: "Buscando canal", tone: "warn" };
+  if (!status.monitoring) return { title: "Detenido", tone: "idle" };
+  switch (status.state as MonitorState) {
+    case "playing": return { title: "Viendo directo", tone: "ok" };
+    case "paused": return { title: "Pausado", tone: "warn" };
+    case "buffering": return { title: "Cargando", tone: "warn" };
     case "offline":
     case "ended":
-    case "no-video": return { word: "NO SIGNAL", tone: "warn" };
-    case "logged-out": return { word: "FAILSAFE", tone: "fail" };
-    case "error": return { word: "FAILSAFE", tone: "fail" };
-    default: return { word: "STANDBY", tone: "idle" };
+    case "no-video": return { title: "Canal sin emisión", tone: "warn" };
+    case "logged-out": return { title: "Sin sesión en Twitch", tone: "error" };
+    case "error": return { title: "Error del reproductor", tone: "error" };
+    default: return { title: "En espera", tone: "idle" };
   }
 }
 
-function formatFlightTime(ms: number) {
-  const total = Math.floor(ms / 1000);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${pad(h)}:${pad(m)}:${pad(s)}`;
+function formatWatched(ms: number) {
+  const minutes = Math.floor(ms / 60_000);
+  const h = Math.floor(minutes / 60);
+  return h ? `${h} h ${minutes % 60} min` : `${minutes} min`;
 }
 
 export default function App() {
-  const [booting, setBooting] = useState(true);
   const [status, setStatus] = useState<MonitorStatus>(initialStatus);
+  const [drops, setDrops] = useState<DropsInventory | null>(null);
   const [busy, setBusy] = useState(false);
   const [now, setNow] = useState(Date.now());
 
-  const finishBoot = useCallback(() => setBooting(false), []);
-
   useEffect(() => {
     void window.dropPilot.getStatus().then(current => setStatus(prev => ({ ...prev, ...current })));
-    return window.dropPilot.onStatus(next => setStatus(prev => ({ ...prev, ...next })));
+    void window.dropPilot.getDrops().then(current => current && setDrops(current));
+    const offStatus = window.dropPilot.onStatus(next => setStatus(prev => ({ ...prev, ...next })));
+    const offDrops = window.dropPilot.onDrops(setDrops);
+    return () => {
+      offStatus();
+      offDrops();
+    };
   }, []);
 
-  // Reloj de 1 s para que el tiempo de vuelo avance entre comprobaciones.
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    const timer = window.setInterval(() => setNow(Date.now()), 15_000);
     return () => window.clearInterval(timer);
   }, []);
 
@@ -66,91 +66,79 @@ export default function App() {
       const result = await action();
       setStatus(current => ({ ...current, message: result.message }));
     } catch (error) {
-      setStatus(current => ({
-        ...current,
-        message: error instanceof Error ? error.message : "Ocurrió un error."
-      }));
+      setStatus(current => ({ ...current, message: error instanceof Error ? error.message : "Ocurrió un error." }));
     } finally {
       setBusy(false);
     }
   }
 
   const monitoring = Boolean(status.monitoring);
-  const osd = osdFor(status.state, monitoring);
-  const liveExtra = osd.tone === "armed" && status.checkedAt
+  const view = statusFor(status);
+  const liveExtra = view.tone === "ok" && status.checkedAt
     ? Math.min(now - new Date(status.checkedAt).getTime(), 30_000)
     : 0;
-  const flightTime = formatFlightTime((status.watchMs ?? 0) + Math.max(0, liveExtra));
-  const lastCheck = status.checkedAt ? new Date(status.checkedAt).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false }) : "--:--:--";
+  const watched = formatWatched((status.watchMs ?? 0) + Math.max(0, liveExtra));
+
+  const rewards = drops?.campaigns.flatMap(c => c.rewards) ?? [];
+  const readyCount = rewards.filter(r => r.claimable).length;
+  const inProgress = rewards.length - readyCount;
 
   return (
-    <>
-      {booting && <Intro onDone={finishBoot} />}
+    <main className="shell">
+      <header className="titlebar">
+        <img src="./icon.svg" alt="" width={18} height={18} />
+        <span className="title-name">DropPilot</span>
+      </header>
 
-      <main className={`shell tone-${osd.tone}${booting ? " is-booting" : ""}`}>
-        <header className="titlebar">
-          <span className="title-mark"><DroneGlyph size={18} spinning={osd.tone === "armed"} /></span>
-          <span className="title-name">DROPPILOT</span>
-          <span className="title-ver">FC 1.2</span>
-        </header>
+      <section className="summary">
+        <div className="stat">
+          <span className="stat-value">{drops ? inProgress : "–"}</span>
+          <span className="stat-label">En curso</span>
+        </div>
+        <div className={`stat ${readyCount ? "highlight" : ""}`}>
+          <span className="stat-value">{drops ? readyCount : "–"}</span>
+          <span className="stat-label">Por reclamar</span>
+        </div>
+        <div className="stat">
+          <span className="stat-value">{drops ? drops.claimed.length : "–"}</span>
+          <span className="stat-label">Reclamados</span>
+        </div>
+      </section>
 
-        {/* Visor OSD */}
-        <section className="viewfinder" aria-live="polite">
-          <div className="scanlines" />
-          <span className="corner tl" /><span className="corner tr" />
-          <span className="corner bl" /><span className="corner br" />
-
-          <div className="osd-row top">
-            <span className="osd-item">
-              <span className={`rec ${osd.tone === "armed" ? "on" : ""}`} /> VTX {status.channel ?? "----"}
-            </span>
-            <span className="osd-item">{monitoring ? "AUTO" : "MANUAL"}</span>
+      <section className={`status tone-${view.tone}`} aria-live="polite">
+        <div className="status-main">
+          <div className="status-title">
+            {status.searching ? <Loader2 size={14} className="spin" /> : <span className="dot" />}
+            {view.title}
+            {status.channel && !status.searching && <span className="status-channel">· {status.channel}</span>}
           </div>
+          <div className="status-msg">{status.message}</div>
+        </div>
+        <div className="status-side">
+          <span className="status-side-value">{watched}</span>
+          <span className="status-side-label">visto hoy</span>
+        </div>
+      </section>
 
-          <div className="horizon">
-            <span className="tick" /><span className="tick" />
-            <div className="crosshair"><span /></div>
-            <span className="tick" /><span className="tick" />
-          </div>
+      <DropsPanel drops={drops} />
 
-          <div className="osd-center">
-            <div className="osd-word">{osd.word}</div>
-            <div className="osd-msg">{status.message}</div>
-          </div>
+      <section className="controls">
+        <button
+          className={monitoring ? "" : "primary"}
+          disabled={busy}
+          onClick={() => run(() => (monitoring ? window.dropPilot.stopMonitor() : window.dropPilot.startMonitor()))}
+        >
+          {monitoring ? <><Square size={14} /> Detener</> : <><Play size={14} /> Iniciar</>}
+        </button>
+        <button disabled={busy} onClick={() => run(() => window.dropPilot.openTwitch())}>
+          <Tv size={14} /> Abrir Twitch
+        </button>
+        <button className="icon-only" onClick={() => void window.dropPilot.hideWindow()} title="Minimizar a la bandeja">
+          <Minimize2 size={14} />
+        </button>
+      </section>
 
-          <div className="osd-row bottom">
-            <span className="osd-item"><small>FLY</small> {flightTime}</span>
-            <span className="osd-item"><small>CHK</small> {lastCheck}</span>
-          </div>
-        </section>
-
-        <section className="pilot">
-          <span className="label">PILOT</span>
-          <strong>{TARGET_ACCOUNT}</strong>
-          <span className="label right">BRAWLHALLA · DROPS</span>
-        </section>
-
-        <section className="controls">
-          <button
-            className={`arm ${monitoring ? "is-armed" : ""}`}
-            disabled={busy}
-            onClick={() => run(() => (monitoring ? window.dropPilot.stopMonitor() : window.dropPilot.startMonitor()))}
-          >
-            <Power size={15} /> {monitoring ? "DISARM" : "ARM"}
-          </button>
-          <button disabled={busy} onClick={() => run(() => window.dropPilot.openTwitch())}>
-            <MonitorPlay size={15} /> VER TWITCH
-          </button>
-          <button className="ghost" onClick={() => void window.dropPilot.hideWindow()} title="Seguir en la bandeja">
-            <EyeOff size={15} /> A LA BANDEJA
-          </button>
-          <a className="ghost-link" href="https://www.twitch.tv/drops/inventory" target="_blank" rel="noreferrer">
-            <Gift size={14} /> Inventario de Drops <ExternalLink size={12} />
-          </a>
-        </section>
-
-        <footer>cerrar = bandeja · sin credenciales guardadas</footer>
-      </main>
-    </>
+      <footer>{TARGET_ACCOUNT}</footer>
+    </main>
   );
 }

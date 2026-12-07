@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import { chromium, type Browser, type Page } from "playwright";
 import { inspectPlayback, RESUME_EXPRESSION } from "../electron/monitor/twitch-monitor.ts";
 import { pickChannel } from "../electron/channel-finder.ts";
+import { INVENTORY_EXPRESSION, requiredMinutes } from "../electron/drops/inventory.ts";
+import { readFileSync } from "node:fs";
 
 let browser: Browser;
 
@@ -155,4 +157,56 @@ test("pickChannel: solo canales con Drops, sin repeticiones, prioriza idioma y e
   assert.equal(pickChannel(cards, [], "Español")?.login, "osorawrr");
   assert.equal(pickChannel(cards, ["osorawrr"], "Español")?.login, "atalex_");
   assert.equal(pickChannel(cards, ["osorawrr", "atalex_"], "Español"), null);
+});
+
+test("pickChannel: prioriza canales participantes de la campaña aunque no tengan etiqueta", () => {
+  const cards = [
+    { href: "/osorawrr", tags: ["DropsActivados", "Español"], text: "osorawrr" },
+    { href: "/official", tags: ["English"], text: "official" }
+  ];
+  assert.equal(pickChannel(cards, [], "Español", ["vecinaa", "official"])?.login, "official");
+  assert.equal(pickChannel(cards, [], "Español", ["vecinaa"])?.login, "osorawrr");
+});
+
+test("requiredMinutes: horas y minutos en español e inglés", () => {
+  assert.equal(requiredMinutes("45% de 1 hora"), 60);
+  assert.equal(requiredMinutes("11% de 4 horas"), 240);
+  assert.equal(requiredMinutes("6% de 15 minutos"), 15);
+  assert.equal(requiredMinutes("10% of 2 hours"), 120);
+  assert.equal(requiredMinutes("sin datos"), null);
+});
+
+test("inventario: campañas, juego, canales, progreso, reclamables y reclamados", async () => {
+  const page = await browser.newPage();
+  await page.route("https://www.twitch.tv/**", route =>
+    route.fulfill({ contentType: "text/html", body: readFileSync("tests/fixtures/inventory.html", "utf8") }));
+  await page.goto("https://www.twitch.tv/drops/inventory");
+  const inv: any = await page.evaluate(INVENTORY_EXPRESSION);
+  await page.close();
+
+  assert.equal(inv.loggedIn, true);
+  assert.equal(inv.campaigns.length, 2);
+  const [brawl, zzz] = inv.campaigns;
+  assert.equal(brawl.name, "Brawl Comm. Tourney Dec26");
+  assert.equal(brawl.id, "abc-123");
+  assert.equal(brawl.gameSlug, "brawlhalla");
+  assert.equal(brawl.gameId, "460316");
+  assert.equal(brawl.endsAt, "mar, 8 dic, 17:59 GMT-5");
+  assert.deepEqual(brawl.channels, ["vecinaa", "official"]);
+  assert.equal(brawl.needsConnect, false);
+  assert.deepEqual(
+    brawl.rewards.map((r: any) => [r.name, r.percent, r.requirement, r.claimable]),
+    [
+      ["Bodvar Esports v6", 45, "45% de 1 hora", false],
+      ["Imugi Esports v6", 11, "11% de 4 horas", false],
+      ["Vivi Esports v6", 100, "", true]
+    ]
+  );
+  assert.equal(brawl.rewards[0].image, "https://cdn/bodvar.png");
+  assert.equal(zzz.gameId, "456845141");
+  assert.equal(zzz.needsConnect, true);
+  assert.deepEqual(inv.claimed.map((c: any) => [c.name, c.when]), [
+    ["Ragnir CCv2 Color", "hace 3 meses"],
+    ["Artemis Esports", "hace 3 meses"]
+  ]);
 });

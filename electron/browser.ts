@@ -82,9 +82,56 @@ async function listPages(): Promise<CdpTarget[]> {
   return targets.filter(t => t.type === "page");
 }
 
+// Páginas de Twitch que no son un canal (inventario, directorio…): no son la pestaña del directo.
+const NON_CHANNEL = /^https:\/\/www\.twitch\.tv\/(drops|directory|settings|inventory|wallet|subscriptions|search)(\/|\?|$)/i;
+
+/** Pestaña del directo: la primera de Twitch que es un canal. */
 export async function findTwitchPage(): Promise<CdpTarget | null> {
   const pages = await listPages();
-  return pages.find(p => p.url.startsWith("https://www.twitch.tv/")) ?? null;
+  return pages.find(p => p.url.startsWith("https://www.twitch.tv/") && !NON_CHANNEL.test(p.url)) ?? null;
+}
+
+const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+/**
+ * Abre `url` en una pestaña en segundo plano (sin traer la ventana al frente), espera a que
+ * `readyExpression` sea true, evalúa `expression` y cierra la pestaña.
+ */
+export async function readInBackground(
+  url: string,
+  readyExpression: string,
+  expression: string,
+  timeoutMs = 30_000
+): Promise<unknown> {
+  const version = await getJson<{ webSocketDebuggerUrl: string }>("/json/version");
+  const { targetId } = await cdpCall(version.webSocketDebuggerUrl, "Target.createTarget", { url, background: true });
+  try {
+    let wsUrl: string | undefined;
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      await sleep(1000);
+      wsUrl ??= (await listPages()).find(p => p.id === targetId)?.webSocketDebuggerUrl;
+      if (!wsUrl) continue;
+      const ready = await cdpCall(wsUrl, "Runtime.evaluate", { expression: readyExpression, returnByValue: true })
+        .catch(() => null);
+      if (ready?.result?.value === true) {
+        await sleep(1500); // margen para que terminen de pintarse las listas
+        const result = await cdpCall(wsUrl, "Runtime.evaluate", { expression, returnByValue: true });
+        if (result?.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? "Error al leer la página");
+        return result?.result?.value;
+      }
+    }
+    throw new Error("La página no terminó de cargar a tiempo.");
+  } finally {
+    await cdpCall(version.webSocketDebuggerUrl, "Target.closeTarget", { targetId }).catch(() => undefined);
+  }
+}
+
+/** Abre `url` en una pestaña visible y muestra la ventana del navegador. */
+export async function openVisibleTab(url: string): Promise<void> {
+  const version = await getJson<{ webSocketDebuggerUrl: string }>("/json/version");
+  await cdpCall(version.webSocketDebuggerUrl, "Target.createTarget", { url });
+  await setBrowserWindowState("normal").catch(() => undefined);
 }
 
 export async function openOrFocus(url: string): Promise<void> {

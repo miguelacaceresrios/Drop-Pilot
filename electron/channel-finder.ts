@@ -14,19 +14,27 @@ export interface DirectoryCard {
 
 /**
  * Elige un canal en directo con Drops a partir de las tarjetas del directorio.
- * Prioriza los que tienen etiqueta de idioma preferido y descarta repeticiones.
+ * Orden: canales participantes de la campaña (si están en directo) → etiqueta de idioma
+ * preferida → cualquier canal con Drops. Descarta repeticiones.
  */
-export function pickChannel(cards: DirectoryCard[], exclude: string[], preferredTag: string): LiveChannel | null {
+export function pickChannel(
+  cards: DirectoryCard[],
+  exclude: string[],
+  preferredTag: string,
+  priorityLogins: string[] = []
+): LiveChannel | null {
   const seen = new Set<string>();
   const candidates: LiveChannel[] = [];
   for (const card of cards) {
     const login = card.href?.match(/^\/([A-Za-z0-9_]+)$/)?.[1]?.toLowerCase();
     if (!login || seen.has(login) || exclude.includes(login)) continue;
     seen.add(login);
-    const hasDrops = card.tags.some(tag => /^drops/i.test(tag));
+    const hasDrops = card.tags.some(tag => /^drops/i.test(tag)) || priorityLogins.includes(login);
     const isRerun = /rerun|repetir|repetición/i.test(card.text) || card.tags.some(tag => /rerun|repetir/i.test(tag));
     if (hasDrops && !isRerun) candidates.push({ login, tags: card.tags });
   }
+  const participant = candidates.find(c => priorityLogins.includes(c.login));
+  if (participant) return participant;
   const preferred = candidates.find(c => c.tags.some(tag => tag.toLowerCase() === preferredTag.toLowerCase()));
   return preferred ?? candidates[0] ?? null;
 }
@@ -39,7 +47,8 @@ export async function findLiveDropsChannel(
   kind: BrowserKind,
   categoryUrl: string,
   exclude: string[],
-  preferredTag: string
+  preferredTag: string,
+  priorityLogins: string[] = []
 ): Promise<LiveChannel | null> {
   const browser = await chromium.launch({ channel: kind, headless: true });
   try {
@@ -60,7 +69,7 @@ export async function findLiveDropsChannel(
         text: (article.textContent ?? "").replace(/\s+/g, " ")
       }))
     );
-    return pickChannel(cards, exclude, preferredTag);
+    return pickChannel(cards, exclude, preferredTag, priorityLogins);
   } finally {
     await browser.close();
   }
