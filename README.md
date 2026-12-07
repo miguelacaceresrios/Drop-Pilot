@@ -2,7 +2,7 @@
   <img src="docs/banner.svg" alt="DropPilot" width="100%">
 </p>
 
-# DropPilot
+
 
 App de escritorio para Windows que sigue tus **Twitch Drops de Brawlhalla**: cuánto llevas de cada Drop, cuánto falta y cuáles están listos para reclamar. Mientras tanto, mantiene abierto en segundo plano un directo que participa en la campaña.
 
