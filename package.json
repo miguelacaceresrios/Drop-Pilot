@@ -1,0 +1,51 @@
+{
+  "name": "droppilot",
+  "version": "1.2.0",
+  "private": true,
+  "description": "Monitor de Twitch Drops para Brawlhalla",
+  "main": "dist-electron/main.js",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && npm run electron-tsc",
+    "electron:dev": "electron .",
+    "package": "npm run build && electron-builder",
+    "electron-tsc": "tsc --noEmit -p tsconfig.electron.json",
+    "test": "node --test tests/monitor.test.mts",
+    "icons": "node scripts/make-icons.mjs"
+  },
+  "dependencies": {
+    "electron": "^34.0.0",
+    "lucide-react": "^0.468.0",
+    "playwright": "^1.50.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.18",
+    "@types/react-dom": "^18.3.5",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron-builder": "^25.1.8",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vite-plugin-electron": "^0.29.0"
+  },
+  "build": {
+    "appId": "com.droppilot.desktop",
+    "productName": "DropPilot",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.png"
+    }
+  }
+}
