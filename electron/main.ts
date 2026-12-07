@@ -418,11 +418,11 @@ async function createWindow() {
     minWidth: 380,
     minHeight: 560,
     show: false,
-    backgroundColor: "#121214",
+    backgroundColor: "#000000",
     title: "DropPilot",
     icon: assetPath("icon.png"),
     titleBarStyle: "hidden",
-    titleBarOverlay: { color: "#121214", symbolColor: "#8d8d96", height: 36 },
+    titleBarOverlay: { color: "#000000", symbolColor: "#8a8a8a", height: 36 },
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -457,6 +457,9 @@ async function createWindow() {
     await mainWindow.loadFile(path.join(__dirname, "../dist/index.html"));
   }
 }
+
+// Misma carpeta de datos en desarrollo y en la app instalada (conserva la sesión de Twitch).
+app.setPath("userData", path.join(app.getPath("appData"), "droppilot"));
 
 // Una sola instancia: abrir DropPilot otra vez muestra la ventana existente.
 if (!app.requestSingleInstanceLock()) {
